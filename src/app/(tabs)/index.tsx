@@ -7,5 +7,5 @@ import CameraTracker from "./guide-following";
 import GuideFollowing from "./guide-following";
 
 export default function Index() {
-  return <GuideFollowing />
+    return <GuideFollowing />;
 }

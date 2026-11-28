@@ -6,10 +6,10 @@ import Scanning from "./scanning";
 import type { Connection } from "./connection";
 
 export {
-  useConnection,
-  useScanDevices,
-  Scanning,
-  ConnectionContext,
-  ConnectionManagerContext,
-  type Connection,
+    useConnection,
+    useScanDevices,
+    Scanning,
+    ConnectionContext,
+    ConnectionManagerContext,
+    type Connection,
 };
