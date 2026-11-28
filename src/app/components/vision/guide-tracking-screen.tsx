@@ -1,13 +1,19 @@
 import { StyleSheet, Text, View } from 'react-native'
-import type { ImageBuffer } from 'react-native-executorch/cv'
+import type { BoundingBox, ImageBuffer } from 'react-native-executorch/cv'
 import { Camera, useCameraDevice, useFrameOutput } from 'react-native-vision-camera'
 import { type GPUFrame, useResizer } from 'react-native-vision-camera-resizer'
 import { scheduleOnRN } from 'react-native-worklets'
 import { YOLO_MODEL_INPUT_SIZE, type YoloDetector } from '@/src/vision/yolo'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ObjectDetection } from 'react-native-executorch'
 
 type PersonDetection = ObjectDetection<'xyxy', string> & { readonly label: 'person' };
+type DetectionResult = { people: PersonDetection[]; frameW: number; frameH: number }
+
+const isPerson = (d: ObjectDetection<'xyxy', string>): d is PersonDetection => {
+  'worklet'
+  return d.label === 'person'
+}
 
 const styles = StyleSheet.create({
   boundingBox: {
@@ -18,31 +24,28 @@ const styles = StyleSheet.create({
   },
 })
 
+const M = YOLO_MODEL_INPUT_SIZE.width
+// 90° clockwise rotation
+const rotateBox = (b: BoundingBox<"xyxy">) => ({ xmin: M - b.ymax, xmax: M - b.ymin, ymin: b.xmin, ymax: b.xmax })
+
 export default function GuideTrackingScreen({ detector }: { detector: YoloDetector }) {
     const device = useCameraDevice("back");
-    if (device == null) {
-        return <Failure error="Failed to set up the camera" />
-    }
+    
     const { detectObjectsWorklet } = detector
-    const [peopleInFrame, setPeopleInFrame] = useState<PersonDetection[]>([]);
+    const [result, setResult] = useState<DetectionResult>({ people: [], frameW: 0, frameH: 0 })
     const [viewSize, setViewSize] = useState({ width: 0, height: 0 })
-    const [frameSize, setframeSize] = useState<{
-        width: number, 
-        height: number
-    }>({ width: 0, height: 0 });
 
     const { resizer } = useResizer({
         ...YOLO_MODEL_INPUT_SIZE,
         channelOrder: "rgb",
         dataType: "uint8",
         scaleMode: "cover",
-        pixelLayout: "interleaved", // gives the "hwc" layout ImageBuffer expects
+        pixelLayout: "interleaved", // "hwc" layout ImageBuffer expects
     })
 
-    const onDetections = (detections: PersonDetection[]) => {
-        // console.log("Detected objects:", detections)
-        setPeopleInFrame(detections);
-    }
+    const onResult = useCallback((r: DetectionResult) => {
+        setResult((prev) => (prev.people.length === 0 && r.people.length === 0 ? prev : r))
+    }, [])
 
     const frameOutput = useFrameOutput({
         pixelFormat: "yuv",
@@ -55,17 +58,15 @@ export default function GuideTrackingScreen({ detector }: { detector: YoloDetect
             }
             let resized: GPUFrame | undefined
             try {
-                resized = resizer.resize(frame) // GPU resize + YUV -> RGB
+                resized = resizer.resize(frame)
                 const data = new Uint8Array(resized.getPixelBuffer())
                 const input: ImageBuffer = { data, ...YOLO_MODEL_INPUT_SIZE, format: "rgb", layout: "hwc" }
 
-                setframeSize({ width: frame.width, height: frame.height })
-
-                const detections = detectObjectsWorklet(input) // synchronous, on the worklet thread
-                const isPerson = (d: ObjectDetection<'xyxy', string>): d is PersonDetection => d.label === 'person'
-                scheduleOnRN(onDetections, detections.filter(isPerson))
-            } catch {
-                // camera unmounted or frame closed mid-flight
+                const people = detectObjectsWorklet(input).filter(isPerson)
+                scheduleOnRN(onResult, { people, frameW: frame.width, frameH: frame.height })
+            } catch(e) {
+                // camera unmounted or frame closed
+                console.log("Error: ", e)
             } finally {
                 resized?.dispose()
                 frame.dispose()
@@ -73,25 +74,40 @@ export default function GuideTrackingScreen({ detector }: { detector: YoloDetect
         },
     })
 
+    if (device == null) {
+        return <Failure error="Failed to set up the camera" />
+    }
+
+    const { people, frameW: rawW, frameH: rawH } = result
+    const { width: viewW, height: viewH } = viewSize
+    const rotate = viewH > viewW && rawW > rawH // portrait view, landscape sensor frame
+    const frameW = rotate ? rawH : rawW
+    const frameH = rotate ? rawW : rawH
+    const ready = viewW > 0 && frameW > 0
+
     return (
         <View style={{ flex: 1 }} onLayout={(e) => setViewSize(e.nativeEvent.layout)}>
-            <Camera
-                style={StyleSheet.absoluteFill}
-                device={device}
-                isActive
-                outputs={[frameOutput]}
-            />
+        <Camera
+            style={StyleSheet.absoluteFill}
+            device={device}
+            isActive
+            resizeMode="cover"
+            orientationSource="interface"
+            outputs={[frameOutput]}
+        />
+        {ready && (
             <View style={StyleSheet.absoluteFill} pointerEvents="none">
-                {peopleInFrame.map((p, i) => (
-                    <View
-                        key={i}
-                        style={[
-                        styles.boundingBox,
-                        modelToView(p.box, frameSize.width, frameSize.height, viewSize.width, viewSize.height),
-                        ]}
-                    />
-                ))}
+            {people.map((p, i) => (
+                <View
+                key={i}
+                style={[
+                    styles.boundingBox,
+                    modelToView(rotate ? rotateBox({format: "xyxy", ...rotateBox(p.box)}) : p.box, frameW, frameH, viewW, viewH),
+                ]}
+                />
+            ))}
             </View>
+        )}
         </View>
     )
 }
