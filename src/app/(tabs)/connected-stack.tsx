@@ -8,15 +8,15 @@ export default function ConnectedStack() {
     const ctx = useContext(ConnectionManagerContext);
     if (ctx === undefined) {
         throw new Error(
-            "ConnectedStack must be inside a ConnectionManagerContext.Provider",
+        "ConnectedStack must be inside a ConnectionManagerContext.Provider",
         );
     }
 
     return (
         <ConnectionContext.Provider value={ctx.connection}>
-            <navigate.Navigator>
-                <navigate.Screen name="stop button" component={EmergencyStop} />
-            </navigate.Navigator>
+        <navigate.Navigator>
+            <navigate.Screen name="stop button" component={EmergencyStop} />
+        </navigate.Navigator>
         </ConnectionContext.Provider>
     );
 }
