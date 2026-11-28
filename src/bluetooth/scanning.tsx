@@ -6,7 +6,7 @@ import useScanDevices from "./hooks/use-scan-devices";
 import useUpdateConnection from "./hooks/use-update-connection";
 import { useNavigation } from "@react-navigation/native";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { type MainStackParamList } from "../app/main-navigation-stack";
+import { MainStackParamList } from "../app/(tabs)/main-navigation-stack";
 
 export default function Scanning() {
   const [failedToConnect, setFailedToConnect] = useState(false);
