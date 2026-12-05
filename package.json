@@ -13,8 +13,8 @@
     "format": "prettier . --write",
     "build:dev": "eas build --platform android -e development",
     "build:preview": "eas build --platform android -e preview",
-    "build:local:linux": "docker run --rm -it -v '$(pwd):/app' --env-file .env expo-eas-builder",
-    "build:local:win": "docker run --rm -it -v '%cd%:/app' --env-file .env expo-eas-builder"
+    "build:local-builder-image": "docker build -t expo-eas-builder .",
+    "build:local": "docker run --rm -it -v '.:/app' --env-file .env expo-eas-builder"
   },
   "dependencies": {
     "@react-navigation/native-stack": "^7.21.0",
