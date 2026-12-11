@@ -1,7 +1,7 @@
 import {
-  useObjectDetector,
   CocoClassYolo,
   models,
+  useObjectDetector,
 } from "react-native-executorch";
 
 export type YoloDetector = ReturnType<

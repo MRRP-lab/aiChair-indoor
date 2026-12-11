@@ -1,5 +1,7 @@
-import { StyleSheet, Text, View } from "react-native";
-import type { BoundingBox, ImageBuffer } from "react-native-executorch/cv";
+import { useCallback, useRef, useState } from "react";
+import { StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import type { ImageBuffer } from "react-native-executorch/cv";
+import type { ObjectDetection } from "react-native-executorch";
 import {
   Camera,
   useCameraDevice,
@@ -7,55 +9,43 @@ import {
 } from "react-native-vision-camera";
 import { type GPUFrame, useResizer } from "react-native-vision-camera-resizer";
 import { scheduleOnRN } from "react-native-worklets";
-import { YOLO_MODEL_INPUT_SIZE, type YoloDetector } from "@/src/vision/yolo";
-import { useCallback, useState } from "react";
-import type { ObjectDetection } from "react-native-executorch";
+import {
+  ByteTrack,
+  type ByteTrackDetection,
+  type TrackedObject,
+} from "../tracking/bytetrack";
+import { YOLO_MODEL_INPUT_SIZE, type YoloDetector } from "../vision/yolo";
 
 type PersonDetection = ObjectDetection<"xyxy", string> & {
   readonly label: "person";
 };
+
 type DetectionResult = {
   people: PersonDetection[];
-  frameW: number;
-  frameH: number;
+  frameWidth: number;
+  frameHeight: number;
 };
 
-const isPerson = (d: ObjectDetection<"xyxy", string>): d is PersonDetection => {
+const isPerson = (
+  detection: ObjectDetection<"xyxy", string>,
+): detection is PersonDetection => {
   "worklet";
-  return d.label === "person";
+  return detection.label === "person";
 };
 
-const styles = StyleSheet.create({
-  boundingBox: {
-    position: "absolute",
-    borderWidth: 2,
-    borderColor: "#00FF00",
-    borderRadius: 4,
-  },
-});
-
-const M = YOLO_MODEL_INPUT_SIZE.width;
-// 90° clockwise rotation
-const rotateBox = (b: BoundingBox<"xyxy">) => ({
-  xmin: M - b.ymax,
-  xmax: M - b.ymin,
-  ymin: b.xmin,
-  ymax: b.xmax,
-});
+const TRACK_COLORS = ["#32d6c5", "#ffb454", "#b9a4ff", "#ff748c", "#81b4ff"];
 
 export default function GuideTrackingScreen({
   detector,
+  isActive,
 }: {
   detector: YoloDetector;
+  isActive: boolean;
 }) {
   const device = useCameraDevice("back");
-
-  const { detectObjectsWorklet } = detector;
-  const [result, setResult] = useState<DetectionResult>({
-    people: [],
-    frameW: 0,
-    frameH: 0,
-  });
+  const tracker = useRef(new ByteTrack());
+  const [tracks, setTracks] = useState<TrackedObject[]>([]);
+  const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
   const [viewSize, setViewSize] = useState({ width: 0, height: 0 });
 
   const { resizer } = useResizer({
@@ -63,44 +53,46 @@ export default function GuideTrackingScreen({
     channelOrder: "rgb",
     dataType: "uint8",
     scaleMode: "cover",
-    pixelLayout: "interleaved", // "hwc" layout ImageBuffer expects
+    pixelLayout: "interleaved",
   });
 
-  const onResult = useCallback((r: DetectionResult) => {
-    setResult((prev) =>
-      prev.people.length === 0 && r.people.length === 0 ? prev : r,
+  const onResult = useCallback((result: DetectionResult) => {
+    const detections: ByteTrackDetection[] = result.people.map(
+      ({ box, confidence }) => ({ box, confidence }),
     );
+    setTracks(tracker.current.update(detections));
+    setFrameSize({ width: result.frameWidth, height: result.frameHeight });
   }, []);
 
+  const { detectObjectsWorklet } = detector;
   const frameOutput = useFrameOutput({
     pixelFormat: "yuv",
     dropFramesWhileBusy: true,
+    enablePhysicalBufferRotation: true,
     onFrame(frame) {
       "worklet";
       if (!resizer || !detectObjectsWorklet) {
         frame.dispose();
         return;
       }
+
       let resized: GPUFrame | undefined;
       try {
         resized = resizer.resize(frame);
-        const data = new Uint8Array(resized.getPixelBuffer());
         const input: ImageBuffer = {
-          data,
+          data: new Uint8Array(resized.getPixelBuffer()),
           ...YOLO_MODEL_INPUT_SIZE,
           format: "rgb",
           layout: "hwc",
         };
-
         const people = detectObjectsWorklet(input).filter(isPerson);
         scheduleOnRN(onResult, {
           people,
-          frameW: frame.width,
-          frameH: frame.height,
+          frameWidth: frame.width,
+          frameHeight: frame.height,
         });
-      } catch (e) {
-        // camera unmounted or frame closed
-        console.log("Error: ", e);
+      } catch (error) {
+        console.error("Camera object detection failed:", error);
       } finally {
         resized?.dispose();
         frame.dispose();
@@ -108,88 +100,153 @@ export default function GuideTrackingScreen({
     },
   });
 
-  if (device == null) {
-    return <Failure error="Failed to set up the camera" />;
+  const onLayout = (event: LayoutChangeEvent) => {
+    setViewSize(event.nativeEvent.layout);
+  };
+
+  if (!device) {
+    return (
+      <View style={styles.messageScreen}>
+        <Text style={styles.message}>No back camera is available.</Text>
+      </View>
+    );
   }
 
-  const { people, frameW: rawW, frameH: rawH } = result;
-  const { width: viewW, height: viewH } = viewSize;
-  const frameW = rawH;
-  const frameH = rawW;
-  const ready = viewW > 0 && frameW > 0;
+  const ready =
+    viewSize.width > 0 &&
+    viewSize.height > 0 &&
+    frameSize.width > 0 &&
+    frameSize.height > 0;
 
   return (
-    <View
-      style={{ flex: 1 }}
-      onLayout={(e) => setViewSize(e.nativeEvent.layout)}
-    >
+    <View style={styles.container} onLayout={onLayout}>
       <Camera
         style={StyleSheet.absoluteFill}
         device={device}
-        isActive
+        isActive={isActive}
         resizeMode="cover"
         orientationSource="interface"
         outputs={[frameOutput]}
       />
-      {ready && (
-        <View style={StyleSheet.absoluteFill} pointerEvents="none">
-          {people.map((p, i) => (
-            <View
-              key={i}
-              style={[
-                styles.boundingBox,
-                modelToView(
-                  rotateBox({
-                    format: "xyxy",
-                    ...rotateBox(p.box),
-                  }),
-                  frameW,
-                  frameH,
-                  viewW,
-                  viewH,
-                ),
-              ]}
-            />
-          ))}
-        </View>
-      )}
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        {ready &&
+          tracks.map((track) => {
+            const color = TRACK_COLORS[(track.id - 1) % TRACK_COLORS.length];
+            return (
+              <View
+                key={track.id}
+                style={[
+                  styles.boundingBox,
+                  {
+                    borderColor: color,
+                    ...modelToView(
+                      track.box,
+                      frameSize.width,
+                      frameSize.height,
+                      viewSize.width,
+                      viewSize.height,
+                    ),
+                  },
+                ]}
+              >
+                <Text style={[styles.trackLabel, { color }]}>
+                  Person {track.id} · {track.confidence.toFixed(2)}
+                </Text>
+              </View>
+            );
+          })}
+      </View>
+      <View pointerEvents="none" style={styles.status}>
+        <Text style={styles.statusTitle}>LIVE PERSON TRACKING</Text>
+        <Text style={styles.statusText}>
+          {tracks.length === 0
+            ? "Looking for people…"
+            : `${tracks.length} ${tracks.length === 1 ? "person" : "people"} tracked`}
+        </Text>
+      </View>
     </View>
   );
 }
 
 function modelToView(
-  b: { xmin: number; ymin: number; xmax: number; ymax: number },
-  frameW: number,
-  frameH: number,
-  viewW: number,
-  viewH: number,
+  box: { xmin: number; ymin: number; xmax: number; ymax: number },
+  frameWidth: number,
+  frameHeight: number,
+  viewWidth: number,
+  viewHeight: number,
 ) {
-  // model square is the centered square crop of the frame
-  const side = Math.min(frameW, frameH);
-  const s1 = side / YOLO_MODEL_INPUT_SIZE.width;
-  const ox = (frameW - side) / 2;
-  const oy = (frameH - side) / 2;
-
-  // preview is the frame cover-fitted into the view
-  const s2 = Math.max(viewW / frameW, viewH / frameH);
-  const px = (viewW - frameW * s2) / 2;
-  const py = (viewH - frameH * s2) / 2;
-
-  const toX = (x: number) => (x * s1 + ox) * s2 + px;
-  const toY = (y: number) => (y * s1 + oy) * s2 + py;
+  const cropSide = Math.min(frameWidth, frameHeight);
+  const modelScale = cropSide / YOLO_MODEL_INPUT_SIZE.width;
+  const cropOffsetX = (frameWidth - cropSide) / 2;
+  const cropOffsetY = (frameHeight - cropSide) / 2;
+  const previewScale = Math.max(
+    viewWidth / frameWidth,
+    viewHeight / frameHeight,
+  );
+  const previewOffsetX = (viewWidth - frameWidth * previewScale) / 2;
+  const previewOffsetY = (viewHeight - frameHeight * previewScale) / 2;
+  const toViewX = (x: number) =>
+    (x * modelScale + cropOffsetX) * previewScale + previewOffsetX;
+  const toViewY = (y: number) =>
+    (y * modelScale + cropOffsetY) * previewScale + previewOffsetY;
 
   return {
-    left: toX(b.xmin),
-    top: toY(b.ymin),
-    width: (b.xmax - b.xmin) * s1 * s2,
-    height: (b.ymax - b.ymin) * s1 * s2,
+    left: toViewX(box.xmin),
+    top: toViewY(box.ymin),
+    width: (box.xmax - box.xmin) * modelScale * previewScale,
+    height: (box.ymax - box.ymin) * modelScale * previewScale,
   };
 }
 
-function Failure({ error }: { error: string }) {
-  return (
-    <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-      <Text>{error}</Text>
-    </View>
-  );
-}
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  messageScreen: {
+    alignItems: "center",
+    backgroundColor: "#101820",
+    flex: 1,
+    justifyContent: "center",
+    padding: 24,
+  },
+  message: {
+    color: "#f4f7fa",
+    fontSize: 16,
+  },
+  boundingBox: {
+    borderRadius: 4,
+    borderWidth: 2,
+    position: "absolute",
+  },
+  trackLabel: {
+    backgroundColor: "#101820",
+    fontSize: 12,
+    fontWeight: "700",
+    left: -2,
+    overflow: "hidden",
+    paddingHorizontal: 5,
+    paddingVertical: 3,
+    position: "absolute",
+    top: -23,
+  },
+  status: {
+    backgroundColor: "#101820cc",
+    borderRadius: 8,
+    left: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    position: "absolute",
+    top: 16,
+  },
+  statusTitle: {
+    color: "#32d6c5",
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 1,
+  },
+  statusText: {
+    color: "#f4f7fa",
+    fontSize: 14,
+    marginTop: 4,
+  },
+});

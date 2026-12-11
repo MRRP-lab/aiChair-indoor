@@ -41,6 +41,14 @@ export default function Scanning() {
         Ok: (devices) => <View>{devices.map(ConnectToDeviceButton)}</View>,
         Err: (error) => <Text>Failed to connect {error?.message}</Text>,
       })}
+      <Button
+        title="Try ByteTrack demo"
+        onPress={() => navigation.navigate("byteTrackDemo")}
+      />
+      <Button
+        title="Live guide tracking"
+        onPress={() => navigation.navigate("guideFollowing")}
+      />
     </View>
   );
 }
